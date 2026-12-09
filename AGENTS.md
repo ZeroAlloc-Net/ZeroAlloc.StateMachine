@@ -30,7 +30,6 @@ projects target `net10.0` and `net11.0`, so both runtimes must be installed. The
 Job `build` in `.github/workflows/ci.yml`:
 
 ```bash
-dotnet tool restore
 dotnet restore ZeroAlloc.StateMachine.slnx
 dotnet build ZeroAlloc.StateMachine.slnx --configuration Release --no-restore
 dotnet test ZeroAlloc.StateMachine.slnx --configuration Release --no-build --verbosity normal --logger "trx;LogFilePrefix=test-results" --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults
