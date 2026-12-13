@@ -4,6 +4,10 @@ Source-generated finite state machines for .NET. One NuGet package, `ZeroAlloc.S
 attributes and bundles the Roslyn generator as an analyzer. Consumers annotate a `partial` class, struct
 or record with `[StateMachine]` and `[Transition]`, and the generator emits `TryFire` as a `switch`.
 
+## Product-line standards
+
+This repository is part of a .NET product line. Read the [product-line standards](https://github.com/MarcelRoozekrans/product-line/blob/main/standards.md) before changing anything: they hold the rules for every product, including how to build (a failing test first, the cause before a fix, build and test output before calling work done) and what may appear in commits, pull requests and issues. Build sessions do not use superpowers. This file adds what is specific to this repository.
+
 ## Layout
 
 - `src/ZeroAlloc.StateMachine` is the only packable project (`net10.0` and `net11.0`). The generator
