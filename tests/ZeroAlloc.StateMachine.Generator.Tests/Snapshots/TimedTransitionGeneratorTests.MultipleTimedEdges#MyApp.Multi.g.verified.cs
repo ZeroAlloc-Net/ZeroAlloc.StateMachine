@@ -12,6 +12,8 @@ partial class Multi : System.IDisposable
     private long _due_A_ToB;
     private System.Threading.Timer? _timer_B_ToC;
     private long _due_B_ToC;
+    private readonly object _timerGate = new();
+
     /// <summary>Current state (thread-safe read via <see cref="System.Threading.Volatile"/>).</summary>
     public global::MyApp.MS Current => (global::MyApp.MS)System.Threading.Volatile.Read(ref _state);
 
@@ -39,46 +41,12 @@ partial class Multi : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state, (long)next.Value, (long)current) == (long)current)
             {
-                if (next.Value == global::MyApp.MS.A)
-                    System.Threading.Volatile.Write(ref _due_A_ToB, System.Environment.TickCount64 + 1000);
-                else if (current == global::MyApp.MS.A)
-                    System.Threading.Volatile.Write(ref _due_A_ToB, long.MaxValue);
-                if (next.Value == global::MyApp.MS.B)
-                    System.Threading.Volatile.Write(ref _due_B_ToC, System.Environment.TickCount64 + 2000);
-                else if (current == global::MyApp.MS.B)
-                    System.Threading.Volatile.Write(ref _due_B_ToC, long.MaxValue);
+                if (current == global::MyApp.MS.A || next.Value == global::MyApp.MS.A)
+                    SyncTimer_A_ToB();
+                if (current == global::MyApp.MS.B || next.Value == global::MyApp.MS.B)
+                    SyncTimer_B_ToC();
                 OnExit(current, trigger);
                 OnEnter(next.Value, current);
-                if (current == global::MyApp.MS.A && next.Value != global::MyApp.MS.A)
-                    _timer_A_ToB?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                if (current == global::MyApp.MS.B && next.Value != global::MyApp.MS.B)
-                    _timer_B_ToC?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                if (next.Value == global::MyApp.MS.A)
-                {
-                    var __t = _timer_A_ToB;
-                    if (__t is null)
-                    {
-                        var __new = new System.Threading.Timer(
-                            static s => ((Multi)s!).__OnTimer_A_ToB(),
-                            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                        __t = System.Threading.Interlocked.CompareExchange(ref _timer_A_ToB, __new, null) ?? __new;
-                        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
-                    }
-                    __t.Change(1000, System.Threading.Timeout.Infinite);
-                }
-                if (next.Value == global::MyApp.MS.B)
-                {
-                    var __t = _timer_B_ToC;
-                    if (__t is null)
-                    {
-                        var __new = new System.Threading.Timer(
-                            static s => ((Multi)s!).__OnTimer_B_ToC(),
-                            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                        __t = System.Threading.Interlocked.CompareExchange(ref _timer_B_ToC, __new, null) ?? __new;
-                        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
-                    }
-                    __t.Change(2000, System.Threading.Timeout.Infinite);
-                }
                 return true;
             }
             // Lost CAS race — retry with fresh current
@@ -182,51 +150,67 @@ partial class Multi : System.IDisposable
     /// <summary>Arms timers for any timed edges whose From state matches the current state, and disarms those of every other state.</summary>
     private void ArmInitialStateTimers()
     {
-        var current = Current;
-        if (current == global::MyApp.MS.A)
+        SyncTimer_A_ToB();
+        SyncTimer_B_ToC();
+    }
+
+    /// <summary>Arms the timer of A/ToB when the machine is in A, and disarms it when it is not.</summary>
+    private void SyncTimer_A_ToB()
+    {
+        lock (_timerGate)
         {
-            System.Threading.Volatile.Write(ref _due_A_ToB, System.Environment.TickCount64 + 1000);
-            var __t = _timer_A_ToB;
-            if (__t is null)
+            if (Current == global::MyApp.MS.A)
             {
-                var __new = new System.Threading.Timer(
-                    static s => ((Multi)s!).__OnTimer_A_ToB(),
-                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                __t = System.Threading.Interlocked.CompareExchange(ref _timer_A_ToB, __new, null) ?? __new;
-                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
+                System.Threading.Volatile.Write(ref _due_A_ToB, System.Environment.TickCount64 + 1000);
+                var __t = _timer_A_ToB;
+                if (__t is null)
+                {
+                    __t = new System.Threading.Timer(
+                        static s => ((Multi)s!).__OnTimer_A_ToB(),
+                        this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                    _timer_A_ToB = __t;
+                }
+                __t.Change(1000, System.Threading.Timeout.Infinite);
             }
-            __t.Change(1000, System.Threading.Timeout.Infinite);
-        }
-        else
-        {
-            System.Threading.Volatile.Write(ref _due_A_ToB, long.MaxValue);
-            _timer_A_ToB?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-        }
-        if (current == global::MyApp.MS.B)
-        {
-            System.Threading.Volatile.Write(ref _due_B_ToC, System.Environment.TickCount64 + 2000);
-            var __t = _timer_B_ToC;
-            if (__t is null)
+            else
             {
-                var __new = new System.Threading.Timer(
-                    static s => ((Multi)s!).__OnTimer_B_ToC(),
-                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                __t = System.Threading.Interlocked.CompareExchange(ref _timer_B_ToC, __new, null) ?? __new;
-                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
+                System.Threading.Volatile.Write(ref _due_A_ToB, long.MaxValue);
+                _timer_A_ToB?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
             }
-            __t.Change(2000, System.Threading.Timeout.Infinite);
-        }
-        else
-        {
-            System.Threading.Volatile.Write(ref _due_B_ToC, long.MaxValue);
-            _timer_B_ToC?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         }
     }
+
     private void __OnTimer_A_ToB()
     {
         // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
         if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_A_ToB)) return;
         TryFire(global::MyApp.MT.ToB);
+    }
+
+    /// <summary>Arms the timer of B/ToC when the machine is in B, and disarms it when it is not.</summary>
+    private void SyncTimer_B_ToC()
+    {
+        lock (_timerGate)
+        {
+            if (Current == global::MyApp.MS.B)
+            {
+                System.Threading.Volatile.Write(ref _due_B_ToC, System.Environment.TickCount64 + 2000);
+                var __t = _timer_B_ToC;
+                if (__t is null)
+                {
+                    __t = new System.Threading.Timer(
+                        static s => ((Multi)s!).__OnTimer_B_ToC(),
+                        this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                    _timer_B_ToC = __t;
+                }
+                __t.Change(2000, System.Threading.Timeout.Infinite);
+            }
+            else
+            {
+                System.Threading.Volatile.Write(ref _due_B_ToC, long.MaxValue);
+                _timer_B_ToC?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            }
+        }
     }
 
     private void __OnTimer_B_ToC()
@@ -235,7 +219,6 @@ partial class Multi : System.IDisposable
         if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_B_ToC)) return;
         TryFire(global::MyApp.MT.ToC);
     }
-
 
     /// <summary>Generator-emitted partial hook invoked from the constructor. Arms initial-state timers.</summary>
     private void HookConstructor()

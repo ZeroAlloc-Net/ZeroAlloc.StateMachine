@@ -62,16 +62,18 @@ public class TimedTransitionGeneratorTests
         """;
 
     [Fact]
-    public void A_transition_that_keeps_the_timed_state_re_arms_without_disarming_first()
+    public void A_transition_that_keeps_the_timed_state_re_arms_with_one_change()
     {
-        // Working -> Working on Heartbeat must cost one Timer.Change, not a disarm and an arm.
+        // Working -> Working on Heartbeat must cost one Timer.Change, not a disarm and an arm. TryFire
+        // only calls SyncTimer, which holds the one arm and the one disarm.
         var generated = TestHelper.GetGeneratedSource<StateMachineGenerator>(WatchdogSource);
 
-        generated.Should().Contain("if (current == global::MyApp.WdState.Working && next.Value != global::MyApp.WdState.Working)");
-        generated.Split("Change(System.Threading.Timeout.Infinite", StringSplitOptions.None).Length.Should().Be(1 + 1 + 1,
-            "one disarm in TryFire and one in ArmInitialStateTimers");
-        generated.Split("__t.Change(5000", StringSplitOptions.None).Length.Should().Be(1 + 2,
-            "one arm in TryFire and one in ArmInitialStateTimers");
+        generated.Should().Contain("if (current == global::MyApp.WdState.Working || next.Value == global::MyApp.WdState.Working)");
+        var tryFire = generated[generated.IndexOf("public bool TryFire", StringComparison.Ordinal)..generated.IndexOf("private void SyncTimer_Working_Timeout", StringComparison.Ordinal)];
+        tryFire.Should().NotContain(".Change(", "the timer is maintained by SyncTimer, once per transition");
+        var sync = generated[generated.IndexOf("private void SyncTimer_Working_Timeout", StringComparison.Ordinal)..generated.IndexOf("private void __OnTimer_Working_Timeout", StringComparison.Ordinal)];
+        sync.Split("__t.Change(5000", StringSplitOptions.None).Length.Should().Be(2, "one arm");
+        sync.Split("Change(System.Threading.Timeout.Infinite", StringSplitOptions.None).Length.Should().Be(2, "one disarm");
     }
 
     [Fact]
@@ -81,8 +83,8 @@ public class TimedTransitionGeneratorTests
 
         generated.Should().Contain("static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),");
         generated.Should().Contain("if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Working_Timeout)) return;");
-        // The due time is published inside the CAS success branch, before the hooks run.
-        generated.IndexOf("Volatile.Write(ref _due_Working_Timeout, System.Environment.TickCount64 + 5000)", StringComparison.Ordinal)
+        // The timer is maintained right after the CAS succeeded, before the hooks run.
+        generated.IndexOf("SyncTimer_Working_Timeout();", StringComparison.Ordinal)
             .Should().BePositive()
             .And.BeLessThan(generated.IndexOf("OnExit(current, trigger);", StringComparison.Ordinal));
     }

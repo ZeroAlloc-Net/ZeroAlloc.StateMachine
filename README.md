@@ -82,8 +82,8 @@ BenchmarkDotNet, same run against [Stateless](https://github.com/dotnet-state-ma
 | Guard blocked | ZA below resolution | 768 B | 0 B |
 
 The cycle row includes each library's reset: a field write for ZeroAlloc, a fluent reconfiguration for
-Stateless. These ratios predate a benchmark fix: the Stateless machine was rebuilt inside the measured
-methods, so they are stale until re-run. ZeroAlloc's guard time is below what BenchmarkDotNet can measure, so that row has no finite
+Stateless. These ratios predate a benchmark change: the valid-cycle row rebuilt the Stateless machine inside
+the measured method, so it includes configuration. Both rows are stale until re-run. ZeroAlloc's guard time is below what BenchmarkDotNet can measure, so that row has no finite
 ratio. Full numbers and methodology: [docs/performance.md](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/blob/main/docs/performance.md).
 
 ## Learn more

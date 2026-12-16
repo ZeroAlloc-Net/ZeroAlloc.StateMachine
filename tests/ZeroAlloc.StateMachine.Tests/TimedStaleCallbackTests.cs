@@ -80,4 +80,81 @@ public class TimedStaleCallbackTests
 
         w.Current.Should().Be(WdState.Dead);
     }
+
+    [Fact]
+    public async Task A_heartbeat_whose_hook_throws_still_keeps_the_timeout_armed()
+    {
+        // The re-arm happens right after the CAS, before the hooks. If it came after them, a throwing
+        // hook would leave the old callback to run, see a later due time and return, with nothing
+        // armed to take its place.
+        using var w = new ThrowingHookWatchdog();   // 300 ms
+        w.TryFire(WdTrigger.Start).Should().BeTrue();
+        await Task.Delay(100);
+
+        w.ThrowOnEnter = true;
+        var heartbeat = () => w.TryFire(WdTrigger.Heartbeat);
+        heartbeat.Should().Throw<InvalidOperationException>();
+
+        await Task.Delay(1000);
+        w.Current.Should().Be(WdState.Dead);
+    }
+
+    [Fact]
+    public void Timer_maintenance_follows_the_state_and_not_the_transition_that_ran_it()
+    {
+        // Two transitions that commit in one order may run their timer maintenance in the other. The
+        // maintenance reads the state under a lock, so a late one cannot undo a newer transition.
+        var due = typeof(FlapMachine).GetField("_due_Running_Fault", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var sync = typeof(FlapMachine).GetMethod("SyncTimer_Running_Fault", BindingFlags.Instance | BindingFlags.NonPublic);
+        sync.Should().NotBeNull("the generated SyncTimer method");
+        using var m = new FlapMachine();
+
+        m.TryFire(OpT.Start);                                   // Running, armed
+        sync!.Invoke(m, null);                                  // the maintenance of an exit that was slow to run
+        ((long)due.GetValue(m)!).Should().NotBe(long.MaxValue);
+
+        m.TryFire(OpT.Stop);                                    // Idle, disarmed
+        sync.Invoke(m, null);                                   // the maintenance of an entry that was slow to run
+        ((long)due.GetValue(m)!).Should().Be(long.MaxValue);
+    }
+
+    [Fact]
+    public async Task Concurrent_enter_and_leave_never_leave_the_timer_out_of_step_with_the_state()
+    {
+        // An exit and a later entry, committed in that order, may run their timer maintenance in
+        // the other order. The state must decide: when the machine ends in Running its timeout is
+        // armed, and when it ends in Idle it is not.
+        var due = typeof(FlapMachine).GetField("_due_Running_Fault", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        for (var round = 0; round < 50; round++)
+        {
+            using var m = new FlapMachine();
+            await Hammer(m);
+
+            // Where the workers left the machine is not under the test's control, so both ends are checked.
+            var expected = m.Current == OpS.Running;
+            ((long)due.GetValue(m)!).Equals(long.MaxValue).Should().Be(!expected,
+                $"a Running machine has its timeout armed and an Idle one has it disarmed, state was {m.Current}");
+        }
+    }
+
+    private static async Task Hammer(FlapMachine m)
+    {
+        using var go = new ManualResetEventSlim();
+        var workers = new Task[4];
+        for (var w = 0; w < workers.Length; w++)
+        {
+            workers[w] = Task.Run(() =>
+            {
+                go.Wait();
+                for (var i = 0; i < 20_000; i++)
+                {
+                    m.TryFire(OpT.Start);
+                    m.TryFire(OpT.Stop);
+                }
+            });
+        }
+
+        go.Set();
+        await Task.WhenAll(workers).ConfigureAwait(false);
+    }
 }

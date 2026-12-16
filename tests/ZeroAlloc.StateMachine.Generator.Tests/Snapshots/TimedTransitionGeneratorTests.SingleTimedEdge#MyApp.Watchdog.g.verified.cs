@@ -10,6 +10,8 @@ partial class Watchdog : System.IDisposable
 
     private System.Threading.Timer? _timer_Working_Timeout;
     private long _due_Working_Timeout;
+    private readonly object _timerGate = new();
+
     /// <summary>Current state (thread-safe read via <see cref="System.Threading.Volatile"/>).</summary>
     public global::MyApp.WdState Current => (global::MyApp.WdState)System.Threading.Volatile.Read(ref _state);
 
@@ -37,27 +39,10 @@ partial class Watchdog : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state, (long)next.Value, (long)current) == (long)current)
             {
-                if (next.Value == global::MyApp.WdState.Working)
-                    System.Threading.Volatile.Write(ref _due_Working_Timeout, System.Environment.TickCount64 + 5000);
-                else if (current == global::MyApp.WdState.Working)
-                    System.Threading.Volatile.Write(ref _due_Working_Timeout, long.MaxValue);
+                if (current == global::MyApp.WdState.Working || next.Value == global::MyApp.WdState.Working)
+                    SyncTimer_Working_Timeout();
                 OnExit(current, trigger);
                 OnEnter(next.Value, current);
-                if (current == global::MyApp.WdState.Working && next.Value != global::MyApp.WdState.Working)
-                    _timer_Working_Timeout?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                if (next.Value == global::MyApp.WdState.Working)
-                {
-                    var __t = _timer_Working_Timeout;
-                    if (__t is null)
-                    {
-                        var __new = new System.Threading.Timer(
-                            static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),
-                            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                        __t = System.Threading.Interlocked.CompareExchange(ref _timer_Working_Timeout, __new, null) ?? __new;
-                        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
-                    }
-                    __t.Change(5000, System.Threading.Timeout.Infinite);
-                }
                 return true;
             }
             // Lost CAS race — retry with fresh current
@@ -154,34 +139,41 @@ partial class Watchdog : System.IDisposable
     /// <summary>Arms timers for any timed edges whose From state matches the current state, and disarms those of every other state.</summary>
     private void ArmInitialStateTimers()
     {
-        var current = Current;
-        if (current == global::MyApp.WdState.Working)
+        SyncTimer_Working_Timeout();
+    }
+
+    /// <summary>Arms the timer of Working/Timeout when the machine is in Working, and disarms it when it is not.</summary>
+    private void SyncTimer_Working_Timeout()
+    {
+        lock (_timerGate)
         {
-            System.Threading.Volatile.Write(ref _due_Working_Timeout, System.Environment.TickCount64 + 5000);
-            var __t = _timer_Working_Timeout;
-            if (__t is null)
+            if (Current == global::MyApp.WdState.Working)
             {
-                var __new = new System.Threading.Timer(
-                    static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),
-                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                __t = System.Threading.Interlocked.CompareExchange(ref _timer_Working_Timeout, __new, null) ?? __new;
-                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
+                System.Threading.Volatile.Write(ref _due_Working_Timeout, System.Environment.TickCount64 + 5000);
+                var __t = _timer_Working_Timeout;
+                if (__t is null)
+                {
+                    __t = new System.Threading.Timer(
+                        static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),
+                        this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                    _timer_Working_Timeout = __t;
+                }
+                __t.Change(5000, System.Threading.Timeout.Infinite);
             }
-            __t.Change(5000, System.Threading.Timeout.Infinite);
-        }
-        else
-        {
-            System.Threading.Volatile.Write(ref _due_Working_Timeout, long.MaxValue);
-            _timer_Working_Timeout?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            else
+            {
+                System.Threading.Volatile.Write(ref _due_Working_Timeout, long.MaxValue);
+                _timer_Working_Timeout?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            }
         }
     }
+
     private void __OnTimer_Working_Timeout()
     {
         // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
         if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Working_Timeout)) return;
         TryFire(global::MyApp.WdTrigger.Timeout);
     }
-
 
     /// <summary>Generator-emitted partial hook invoked from the constructor. Arms initial-state timers.</summary>
     private void HookConstructor()

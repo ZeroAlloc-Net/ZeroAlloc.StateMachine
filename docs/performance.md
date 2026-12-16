@@ -11,7 +11,7 @@ ZeroAlloc.StateMachine is designed so that `TryFire` allocates **zero bytes** on
 ## Head-to-head vs Stateless
 
 <!-- BENCH:START -->
-> **Stale rows.** The Stateless ratios below (205x and 13.8x) were measured with `BuildStatelessOrder()` inside the measured methods, so they include Stateless rebuilding its machine. The benchmark now builds the Stateless machine once outside the measured body, reports construction as its own row, and compares against a hand-written `enum` and `switch` baseline. The rows are kept until they are re-run on the benchmark machine.
+> **Stale rows.** Both Stateless ratios below were measured with an older benchmark. In its valid-cycle row (205x, 7,600 B) the measured method rebuilt the Stateless machine with `BuildStatelessOrder()`, so that ratio includes configuration. The invalid-trigger row (13.8x) never rebuilt it, but both rows are re-run together. The benchmark now builds the Stateless machine once outside the measured body, reports construction as its own row, and compares against a hand-written `enum` and `switch` baseline. The rows are kept until they are re-run on the benchmark machine.
 
 _Last refreshed: 2026-10-21. Stateless 5.20.1, BenchmarkDotNet v0.15.8, .NET 10.0.13, Windows 11 on an otherwise idle i9-12900HK; out of process, three launches, pinned to two performance cores. Allocations are exact. Speed is shown as same-run ratios; absolute timings are not published._
 
