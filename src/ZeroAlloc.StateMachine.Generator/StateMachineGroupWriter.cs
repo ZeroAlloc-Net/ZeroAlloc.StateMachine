@@ -69,7 +69,10 @@ internal static class StateMachineGroupWriter
         {
             if (t.AfterMs == 0) continue;
             sb.AppendLine($"    private System.Threading.Timer? _timer_{p.Name}_{t.From}_{t.On};");
+            sb.AppendLine($"    private long _due_{p.Name}_{t.From}_{t.On};");
         }
+        if (p.Transitions.Any(static t => t.AfterMs > 0))
+            sb.AppendLine($"    private readonly object _timerGate_{p.Name} = new();");
         sb.AppendLine();
     }
 
@@ -103,50 +106,15 @@ internal static class StateMachineGroupWriter
         sb.AppendLine($"            if (System.Threading.Interlocked.CompareExchange(");
         sb.AppendLine($"                    ref _state_{p.Name}, (long)next.Value, (long)current) == (long)current)");
         sb.AppendLine($"            {{");
+        StateMachineWriter.WriteTimerSyncCalls(sb, p.Transitions.Where(static t => t.AfterMs > 0),
+            "                ", "current", "next.Value", st, p.Name);
         sb.AppendLine($"                OnExit{p.Name}(current, trigger);");
         sb.AppendLine($"                OnEnter{p.Name}(next.Value, current);");
-        WritePartTimerDisarmInline(sb, p);
-        WritePartTimerArmInline(sb, p, selfType);
         sb.AppendLine($"                return true;");
         sb.AppendLine($"            }}");
         sb.AppendLine($"        }}");
         sb.AppendLine($"    }}");
         sb.AppendLine();
-    }
-
-    private static void WritePartTimerDisarmInline(StringBuilder sb, StateMachinePartModel p)
-    {
-        var st = p.StateTypeFqn;
-        foreach (var t in p.Transitions)
-        {
-            if (t.AfterMs == 0) continue;
-            sb.AppendLine($"                if (current == {st}.{t.From})");
-            sb.AppendLine($"                    _timer_{p.Name}_{t.From}_{t.On}?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
-        }
-    }
-
-    private static void WritePartTimerArmInline(StringBuilder sb, StateMachinePartModel p, string selfType)
-    {
-        var st = p.StateTypeFqn;
-        var tr = p.TriggerTypeFqn;
-        foreach (var t in p.Transitions)
-        {
-            if (t.AfterMs == 0) continue;
-            var field = $"_timer_{p.Name}_{t.From}_{t.On}";
-            sb.AppendLine($"                if (next.Value == {st}.{t.From})");
-            sb.AppendLine($"                {{");
-            sb.AppendLine($"                    var __t = {field};");
-            sb.AppendLine($"                    if (__t is null)");
-            sb.AppendLine($"                    {{");
-            sb.AppendLine($"                        var __new = new System.Threading.Timer(");
-            sb.AppendLine($"                            static s => (({selfType})s!).TryFire{p.Name}({tr}.{t.On}),");
-            sb.AppendLine($"                            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
-            sb.AppendLine($"                        __t = System.Threading.Interlocked.CompareExchange(ref {field}, __new, null) ?? __new;");
-            sb.AppendLine($"                        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();");
-            sb.AppendLine($"                    }}");
-            sb.AppendLine($"                    __t.Change({t.AfterMs}, System.Threading.Timeout.Infinite);");
-            sb.AppendLine($"                }}");
-        }
     }
 
     private static void WritePartHooks(StringBuilder sb, StateMachinePartModel p)
@@ -197,35 +165,18 @@ internal static class StateMachineGroupWriter
 
     private static void WritePartArmInitialStateTimers(StringBuilder sb, string selfType, StateMachinePartModel p)
     {
-        var hasTimed = p.Transitions.Any(static t => t.AfterMs > 0);
-        if (!hasTimed) return;
-
-        var st = p.StateTypeFqn;
-        var tr = p.TriggerTypeFqn;
+        var edges = p.Transitions.Where(static t => t.AfterMs > 0).ToArray();
+        if (edges.Length == 0) return;
 
         sb.AppendLine();
         sb.AppendLine($"    private void ArmInitialStateTimers_{p.Name}()");
         sb.AppendLine($"    {{");
-        sb.AppendLine($"        var current = {p.Name}Current;");
-        foreach (var t in p.Transitions)
-        {
-            if (t.AfterMs == 0) continue;
-            var field = $"_timer_{p.Name}_{t.From}_{t.On}";
-            sb.AppendLine($"        if (current == {st}.{t.From})");
-            sb.AppendLine($"        {{");
-            sb.AppendLine($"            var __t = {field};");
-            sb.AppendLine($"            if (__t is null)");
-            sb.AppendLine($"            {{");
-            sb.AppendLine($"                var __new = new System.Threading.Timer(");
-            sb.AppendLine($"                    static s => (({selfType})s!).TryFire{p.Name}({tr}.{t.On}),");
-            sb.AppendLine($"                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
-            sb.AppendLine($"                __t = System.Threading.Interlocked.CompareExchange(ref {field}, __new, null) ?? __new;");
-            sb.AppendLine($"                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();");
-            sb.AppendLine($"            }}");
-            sb.AppendLine($"            __t.Change({t.AfterMs}, System.Threading.Timeout.Infinite);");
-            sb.AppendLine($"        }}");
-        }
+        foreach (var t in edges)
+            sb.AppendLine($"        SyncTimer_{p.Name}_{t.From}_{t.On}();");
         sb.AppendLine($"    }}");
+
+        StateMachineWriter.WriteTimerMethods(sb, edges, selfType, p.StateTypeFqn, p.TriggerTypeFqn,
+            $"{p.Name}Current", $"TryFire{p.Name}", p.Name);
     }
 
     private static void WriteGroupHookAndCtor(StringBuilder sb, StateMachineGroupModel m)
