@@ -6,40 +6,43 @@ sidebar_position: 7
 
 # Performance
 
-ZeroAlloc.StateMachine is designed so that `TryFire` allocates **zero bytes** on the managed heap: on every call of a machine without timed edges, and on every call of a timed machine after the first entry into each timed state, which creates that edge's `System.Threading.Timer` (144 B on .NET 10 and 11). `AllocationTests` pins these figures with exact equality for plain, guarded, concurrent, composite with history, struct, record, group and timed machines, so a regression and an improvement both fail CI. All benchmarks are measured with [BenchmarkDotNet](https://benchmarkdotnet.org/) (v0.15.8, .NET 10.0.12, Release mode, i9-12900HK).
+ZeroAlloc.StateMachine is designed so that `TryFire` allocates **zero bytes** on the managed heap: on every call of a machine without timed edges, and on every call of a timed machine after the first entry into each timed state, which creates that edge's `System.Threading.Timer` (144 B on .NET 10 and 11). `AllocationTests` pins these figures with exact equality for plain, guarded, concurrent, composite with history, struct, record, group and timed machines, so a regression and an improvement both fail CI. All benchmarks are measured with [BenchmarkDotNet](https://benchmarkdotnet.org/) (v0.15.8, .NET 10.0.16, Release mode, i9-12900HK).
 
 ## Head-to-head vs Stateless
 
 <!-- BENCH:START -->
-> **Stale rows.** Both Stateless ratios below were measured with an older benchmark. In its valid-cycle row (205x, 7,600 B) the measured method rebuilt the Stateless machine with `BuildStatelessOrder()`, so that ratio includes configuration. The invalid-trigger row (13.8x) never rebuilt it, but both rows are re-run together. The benchmark now builds the Stateless machine once outside the measured body, reports construction as its own row, and compares against a hand-written `enum` and `switch` baseline. The rows are kept until they are re-run on the benchmark machine.
+_Last refreshed: 2026-12-16. Measured 2026-12-16 on a dedicated laptop: i9-12900HK, Windows 11 10.0.26300, .NET SDK 11.0.101 running .NET 10.0.16, BenchmarkDotNet v0.15.8, on AC power in the high performance plan, out of process, three launches (`--launchCount 3`), not pinned to cores. Stateless 5.20.1. Allocations are exact. Speed is shown as same-run ratios; absolute timings are not published._
 
-_Last refreshed: 2026-10-21. Stateless 5.20.1, BenchmarkDotNet v0.15.8, .NET 10.0.13, Windows 11 on an otherwise idle i9-12900HK; out of process, three launches, pinned to two performance cores. Allocations are exact. Speed is shown as same-run ratios; absolute timings are not published._
-
-[Stateless](https://github.com/dotnet-state-machine/stateless) is the de-facto state-machine library in .NET — class-based, fluent configuration, runtime trigger dispatch. ZA's source-generated switch dispatch dominates every comparable scenario.
+[Stateless](https://github.com/dotnet-state-machine/stateless) is the de-facto state-machine library in .NET — class-based, fluent configuration, runtime trigger dispatch. The benchmark builds the Stateless machine once, outside the measured body, and reports building it as its own row. ZA's source-generated switch dispatch is faster in every comparable scenario.
 
 | Operation | Stateless time ÷ ZA's | Launch range | Stateless alloc | ZA alloc |
 |---|---:|---:|---:|---:|
-| Fire valid (3-step cycle) | **205×** | 203–208 | 7,600 B | **0 B** |
-| Fire invalid | **13.8×** | 13.5–14.0 | 24 B | **0 B** |
-| Guard allowed | ZA below resolution | | 4,336 B | **0 B** |
+| Fire valid (3-step cycle) | **117×** | 116–119 | 3,624 B | **0 B** |
+| Fire invalid | **9.8×** | 9.7–9.9 | 24 B | **0 B** |
+| Guard allowed | ZA below resolution | | 1,824 B | **0 B** |
 | Guard blocked | ZA below resolution | | 768 B | **0 B** |
+| Construct a machine | **73×** | 72–74 | 3,168 B | 24 B |
 
-ZA's rows allocate nothing: the benchmark puts the machine back in its initial state with the generated `Reset()`, which writes the state field in place. ZA's guard rows are below what BenchmarkDotNet can tell apart from an empty method while Stateless' are measurable, so no finite ratio can be given; Stateless' allowed guard takes 3.9 times as long as its blocked one. The Stateless row's 7,600 B is two things combined: each `Fire` walks a `Dictionary<TTrigger, StateRepresentation>` and constructs trigger/transition info objects, **and** the per-iteration `BuildStatelessOrder()` reset rebuilds the configuration (`new StateMachine<,>(initial)` plus three `Configure().Permit()` calls — each one allocating dictionary entries).
+Against a hand-written `enum` and `switch` baseline in the same run, ZA's valid cycle takes 1.23× (1.21–1.24) and its invalid trigger 0.92× (0.91–0.93). ZA's invalid trigger takes about 0.6 ns, which is near what BenchmarkDotNet can resolve, so read the 9.8× and the 0.92× as approximate. ZA's guard rows are below what BenchmarkDotNet can tell apart from an empty method while Stateless' are measurable, so no finite ratio can be given; Stateless' allowed guard takes 2.3 times (2.2–2.3) as long as its blocked one. Constructing a ZA machine allocates 24 B, the same as the hand-written machine.
 
-This is the apples-to-apples comparison for cyclic state machines — a per-request handler in a web app, or a fresh circuit-breaker per stream. Both libraries pay a "reset" cost in this workload. ZA's reset is a single field write because configuration is resolved at compile time; Stateless's includes the full fluent-configuration rebuild because configuration is runtime. The dispatch portion alone (excluding the rebuild) is roughly an order of magnitude smaller on the Stateless side but still measurably slower than ZA's `switch`-expression `TryFire`.
+ZA's rows allocate nothing in `TryFire`: the benchmark puts the machine back in its initial state with the generated `Reset()`, which writes the state field in place. Stateless' 3,624 B per 3-step cycle is what each `Fire` allocates: a `Dictionary<TTrigger, StateRepresentation>` walk that constructs trigger and transition info objects. The earlier 205× row rebuilt the Stateless machine inside the measured method and reported 7,600 B; it is replaced.
+
 <!-- BENCH:END -->
 
 ## Self-benchmark
 
-Measured in the same run as the comparison above. `Ratio` is each row's mean time relative to the valid transition. The benchmark has since gained a hand-written `enum` and `switch` baseline in every category, plus a timed heartbeat category; its `Ratio` column now reads against that baseline, and this table is stale until re-run.
+Measured 2026-12-16 on a dedicated laptop: i9-12900HK, Windows 11 10.0.26300, .NET SDK 11.0.101 running .NET 10.0.16, BenchmarkDotNet v0.15.8, on AC power in the high performance plan, out of process, three launches (`--launchCount 3`), not pinned to cores. `Ratio` is each row's mean time relative to the hand-written `enum` and `switch` baseline of the same category, with the lowest and highest ratio of the three launches in brackets. Every row allocates 0 B.
 
-| Benchmark | Ratio | Allocated |
-|---|---:|---:|
-| TryFire – valid (non-concurrent) | 1.00 | 0 B |
-| TryFire – invalid (non-concurrent) | 0.10 | 0 B |
-| TryFire – guard allowed (non-concurrent) | below resolution ‡ | 0 B |
-| TryFire – guard blocked (non-concurrent) | below resolution ‡ | 0 B |
-| TryFire – CAS, no contention (concurrent) | 4.20 | 0 B |
+| Benchmark | Ratio | Launch range | Allocated |
+|---|---:|---:|---:|
+| TryFire – valid (non-concurrent) | 1.02 | 0.91–1.09 | 0 B |
+| TryFire – invalid (non-concurrent) | 1.00 | 0.98–1.03 | 0 B |
+| TryFire – guard allowed (non-concurrent) | below resolution ‡ | | 0 B |
+| TryFire – guard blocked (non-concurrent) | below resolution ‡ | | 0 B |
+| TryFire – CAS, no contention (concurrent) | 1.23 | 1.16–1.27 | 0 B |
+| TryFire – timed heartbeat, `Working` to `Working` | 1.46 | 1.41–1.51 | 0 B |
+
+The timed heartbeat is the timed machine's re-entry into a state with a timed edge: after the first entry has created the timer, each call re-arms it, and the baseline is one `Timer.Change`. The generated machine allocates nothing and takes about 1.5 times the single `Timer.Change` call.
 
 The valid and guard-allowed benchmarks end in a terminal state, so each operation resets the machine with the generated `Reset()`. That is a field write and allocates nothing, so every row shows what `TryFire` itself costs.
 
