@@ -9,6 +9,7 @@ partial class DeviceTimed : System.IDisposable
     // ── Part: Operational ────────────────────────────────────────
     private long _state_Operational = (long)global::MyApp.OpState.Idle;
     private System.Threading.Timer? _timer_Operational_Running_Fault;
+    private long _due_Operational_Running_Fault;
 
     /// <summary>Current state of part "Operational" (thread-safe read).</summary>
     public global::MyApp.OpState OperationalCurrent => (global::MyApp.OpState)System.Threading.Volatile.Read(ref _state_Operational);
@@ -31,9 +32,13 @@ partial class DeviceTimed : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state_Operational, (long)next.Value, (long)current) == (long)current)
             {
+                if (next.Value == global::MyApp.OpState.Running)
+                    System.Threading.Volatile.Write(ref _due_Operational_Running_Fault, System.Environment.TickCount64 + 10000);
+                else if (current == global::MyApp.OpState.Running)
+                    System.Threading.Volatile.Write(ref _due_Operational_Running_Fault, long.MaxValue);
                 OnExitOperational(current, trigger);
                 OnEnterOperational(next.Value, current);
-                if (current == global::MyApp.OpState.Running)
+                if (current == global::MyApp.OpState.Running && next.Value != global::MyApp.OpState.Running)
                     _timer_Operational_Running_Fault?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 if (next.Value == global::MyApp.OpState.Running)
                 {
@@ -41,7 +46,7 @@ partial class DeviceTimed : System.IDisposable
                     if (__t is null)
                     {
                         var __new = new System.Threading.Timer(
-                            static s => ((DeviceTimed)s!).TryFireOperational(global::MyApp.OpTrigger.Fault),
+                            static s => ((DeviceTimed)s!).__OnTimer_Operational_Running_Fault(),
                             this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                         __t = System.Threading.Interlocked.CompareExchange(ref _timer_Operational_Running_Fault, __new, null) ?? __new;
                         if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -86,11 +91,12 @@ partial class DeviceTimed : System.IDisposable
         var current = OperationalCurrent;
         if (current == global::MyApp.OpState.Running)
         {
+            System.Threading.Volatile.Write(ref _due_Operational_Running_Fault, System.Environment.TickCount64 + 10000);
             var __t = _timer_Operational_Running_Fault;
             if (__t is null)
             {
                 var __new = new System.Threading.Timer(
-                    static s => ((DeviceTimed)s!).TryFireOperational(global::MyApp.OpTrigger.Fault),
+                    static s => ((DeviceTimed)s!).__OnTimer_Operational_Running_Fault(),
                     this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 __t = System.Threading.Interlocked.CompareExchange(ref _timer_Operational_Running_Fault, __new, null) ?? __new;
                 if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -98,6 +104,13 @@ partial class DeviceTimed : System.IDisposable
             __t.Change(10000, System.Threading.Timeout.Infinite);
         }
     }
+    private void __OnTimer_Operational_Running_Fault()
+    {
+        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
+        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Operational_Running_Fault)) return;
+        TryFireOperational(global::MyApp.OpTrigger.Fault);
+    }
+
 
     // ── Part: Connection ────────────────────────────────────────
     private long _state_Connection = (long)global::MyApp.ConnState.Disconnected;

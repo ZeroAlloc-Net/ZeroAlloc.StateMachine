@@ -9,6 +9,7 @@ partial class Watchdog : System.IDisposable
     private long _state = (long)global::MyApp.WdState.Idle;
 
     private System.Threading.Timer? _timer_Working_Timeout;
+    private long _due_Working_Timeout;
     /// <summary>Current state (thread-safe read via <see cref="System.Threading.Volatile"/>).</summary>
     public global::MyApp.WdState Current => (global::MyApp.WdState)System.Threading.Volatile.Read(ref _state);
 
@@ -36,9 +37,13 @@ partial class Watchdog : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state, (long)next.Value, (long)current) == (long)current)
             {
+                if (next.Value == global::MyApp.WdState.Working)
+                    System.Threading.Volatile.Write(ref _due_Working_Timeout, System.Environment.TickCount64 + 5000);
+                else if (current == global::MyApp.WdState.Working)
+                    System.Threading.Volatile.Write(ref _due_Working_Timeout, long.MaxValue);
                 OnExit(current, trigger);
                 OnEnter(next.Value, current);
-                if (current == global::MyApp.WdState.Working)
+                if (current == global::MyApp.WdState.Working && next.Value != global::MyApp.WdState.Working)
                     _timer_Working_Timeout?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 if (next.Value == global::MyApp.WdState.Working)
                 {
@@ -46,7 +51,7 @@ partial class Watchdog : System.IDisposable
                     if (__t is null)
                     {
                         var __new = new System.Threading.Timer(
-                            static s => ((Watchdog)s!).TryFire(global::MyApp.WdTrigger.Timeout),
+                            static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),
                             this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                         __t = System.Threading.Interlocked.CompareExchange(ref _timer_Working_Timeout, __new, null) ?? __new;
                         if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -152,11 +157,12 @@ partial class Watchdog : System.IDisposable
         var current = Current;
         if (current == global::MyApp.WdState.Working)
         {
+            System.Threading.Volatile.Write(ref _due_Working_Timeout, System.Environment.TickCount64 + 5000);
             var __t = _timer_Working_Timeout;
             if (__t is null)
             {
                 var __new = new System.Threading.Timer(
-                    static s => ((Watchdog)s!).TryFire(global::MyApp.WdTrigger.Timeout),
+                    static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),
                     this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 __t = System.Threading.Interlocked.CompareExchange(ref _timer_Working_Timeout, __new, null) ?? __new;
                 if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -165,9 +171,17 @@ partial class Watchdog : System.IDisposable
         }
         else
         {
+            System.Threading.Volatile.Write(ref _due_Working_Timeout, long.MaxValue);
             _timer_Working_Timeout?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         }
     }
+    private void __OnTimer_Working_Timeout()
+    {
+        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
+        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Working_Timeout)) return;
+        TryFire(global::MyApp.WdTrigger.Timeout);
+    }
+
 
     /// <summary>Generator-emitted partial hook invoked from the constructor. Arms initial-state timers.</summary>
     private void HookConstructor()

@@ -85,11 +85,19 @@ For every transition with `AfterMs > 0`, the generator emits:
    `Reset()` / `ResetTo(state)`.
 3. **Disarm-on-exit** — when a transition leaves the source state, it calls
    `Timer.Change(Timeout.Infinite, Timeout.Infinite)` on the corresponding
-   field. The timer object is reused, not disposed.
+   field. The timer object is reused, not disposed. A transition that keeps
+   the timed state, such as a heartbeat, only re-arms: one `Timer.Change`,
+   not a disarm followed by an arm.
 4. **Race-safe callback** — the timer callback calls the same public
    `TryFire` that user code calls, so the CAS loop handles any
    user-vs-timer interleaving. If state has already moved by callback time,
    the `(Current, trigger)` switch falls through and the callback is a no-op.
+   `Timer.Change` does not cancel a callback that is already queued to the
+   thread pool, so a timeout queued just before a heartbeat could otherwise
+   run after the heartbeat and end the machine early. Each timed edge
+   therefore keeps the time its current arm is due, and a callback that
+   arrives before that time is ignored. The check costs one
+   `Environment.TickCount64` read and allocates nothing.
 5. **`IDisposable`** — any class with at least one timed edge implements
    `IDisposable`. `Dispose()` disposes every timer field and calls
    `GC.SuppressFinalize(this)`.

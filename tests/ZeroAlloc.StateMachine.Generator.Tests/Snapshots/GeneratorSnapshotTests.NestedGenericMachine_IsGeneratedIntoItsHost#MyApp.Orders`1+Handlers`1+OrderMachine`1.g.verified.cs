@@ -13,6 +13,7 @@ partial class OrderMachine<TOrder> : System.IDisposable
     private long _state = (long)global::MyApp.State.Idle;
 
     private System.Threading.Timer? _timer_Pending_Expire;
+    private long _due_Pending_Expire;
     /// <summary>Current state (thread-safe read via <see cref="System.Threading.Volatile"/>).</summary>
     public global::MyApp.State Current => (global::MyApp.State)System.Threading.Volatile.Read(ref _state);
 
@@ -40,9 +41,13 @@ partial class OrderMachine<TOrder> : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state, (long)next.Value, (long)current) == (long)current)
             {
+                if (next.Value == global::MyApp.State.Pending)
+                    System.Threading.Volatile.Write(ref _due_Pending_Expire, System.Environment.TickCount64 + 500);
+                else if (current == global::MyApp.State.Pending)
+                    System.Threading.Volatile.Write(ref _due_Pending_Expire, long.MaxValue);
                 OnExit(current, trigger);
                 OnEnter(next.Value, current);
-                if (current == global::MyApp.State.Pending)
+                if (current == global::MyApp.State.Pending && next.Value != global::MyApp.State.Pending)
                     _timer_Pending_Expire?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 if (next.Value == global::MyApp.State.Pending)
                 {
@@ -50,7 +55,7 @@ partial class OrderMachine<TOrder> : System.IDisposable
                     if (__t is null)
                     {
                         var __new = new System.Threading.Timer(
-                            static s => ((OrderMachine<TOrder>)s!).TryFire(global::MyApp.Trigger.Expire),
+                            static s => ((OrderMachine<TOrder>)s!).__OnTimer_Pending_Expire(),
                             this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                         __t = System.Threading.Interlocked.CompareExchange(ref _timer_Pending_Expire, __new, null) ?? __new;
                         if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -159,11 +164,12 @@ partial class OrderMachine<TOrder> : System.IDisposable
         var current = Current;
         if (current == global::MyApp.State.Pending)
         {
+            System.Threading.Volatile.Write(ref _due_Pending_Expire, System.Environment.TickCount64 + 500);
             var __t = _timer_Pending_Expire;
             if (__t is null)
             {
                 var __new = new System.Threading.Timer(
-                    static s => ((OrderMachine<TOrder>)s!).TryFire(global::MyApp.Trigger.Expire),
+                    static s => ((OrderMachine<TOrder>)s!).__OnTimer_Pending_Expire(),
                     this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 __t = System.Threading.Interlocked.CompareExchange(ref _timer_Pending_Expire, __new, null) ?? __new;
                 if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -172,9 +178,17 @@ partial class OrderMachine<TOrder> : System.IDisposable
         }
         else
         {
+            System.Threading.Volatile.Write(ref _due_Pending_Expire, long.MaxValue);
             _timer_Pending_Expire?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
         }
     }
+    private void __OnTimer_Pending_Expire()
+    {
+        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
+        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Pending_Expire)) return;
+        TryFire(global::MyApp.Trigger.Expire);
+    }
+
 
     /// <summary>Generator-emitted partial hook invoked from the constructor. Arms initial-state timers.</summary>
     private void HookConstructor()

@@ -390,6 +390,8 @@ internal static class StateMachineWriter
 
         WriteArmInitialStateTimers(sb, m);
 
+        WriteTimerCallbacks(sb, m);
+
         WriteHookConstructorAndCtor(sb, m);
     }
 
@@ -423,9 +425,10 @@ internal static class StateMachineWriter
         sb.AppendLine($"            if (System.Threading.Interlocked.CompareExchange(");
         sb.AppendLine($"                    ref _state, (long)next.Value, (long)current) == (long)current)");
         sb.AppendLine($"            {{");
+        WriteTimerDueUpdates(sb, m, "                ", "current", "next.Value", partPrefix: null, m.StateTypeFqn);
         sb.AppendLine($"                OnExit(current, trigger);");
         sb.AppendLine($"                OnEnter(next.Value, current);");
-        WriteTimerDisarmBlocks(sb, m, "                ", "current", partPrefix: null, m.StateTypeFqn);
+        WriteTimerDisarmBlocks(sb, m, "                ", "current", "next.Value", partPrefix: null, m.StateTypeFqn);
         WriteTimerArmBlocks(sb, m, "                ", "next.Value", partPrefix: null, tryFireMethod: "TryFire", m.StateTypeFqn);
         sb.AppendLine($"                return true;");
         sb.AppendLine($"            }}");
@@ -694,6 +697,58 @@ internal static class StateMachineWriter
         {
             var prefix = partPrefix is null ? string.Empty : $"{partPrefix}_";
             sb.AppendLine($"    private System.Threading.Timer? _timer_{prefix}{t.From}_{t.On};");
+            sb.AppendLine($"    private long _due_{prefix}{t.From}_{t.On};");
+        }
+    }
+
+    // Timer.Change does not cancel a callback that is already queued to the thread pool, so a timeout
+    // queued before a heartbeat can run after the heartbeat re-armed the timer. Every edge therefore
+    // keeps the time its current arm is due, as an Environment.TickCount64 value, the clock the timer
+    // queue itself runs on. The callback ignores a call that arrives before that time, and a disarm
+    // stores long.MaxValue so a callback from an earlier stint in the state is ignored too.
+    private const string DueNever = "long.MaxValue";
+
+    private static void WriteTimerCallback(StringBuilder sb, StateMachineModel m,
+        string? partPrefix, TransitionModel t, string tryFireMethod)
+    {
+        var prefix = partPrefix is null ? string.Empty : $"{partPrefix}_";
+        sb.AppendLine($"    private void __OnTimer_{prefix}{t.From}_{t.On}()");
+        sb.AppendLine($"    {{");
+        sb.AppendLine($"        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.");
+        sb.AppendLine($"        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_{prefix}{t.From}_{t.On})) return;");
+        sb.AppendLine($"        {tryFireMethod}({m.TriggerTypeFqn}.{t.On});");
+        sb.AppendLine($"    }}");
+        sb.AppendLine();
+    }
+
+    private static void WriteTimerCallbacks(StringBuilder sb, StateMachineModel m)
+    {
+        foreach (var t in m.Transitions)
+        {
+            if (t.AfterMs == 0) continue;
+            WriteTimerCallback(sb, m, t.Part, t, "TryFire");
+        }
+    }
+
+    /// <summary>
+    /// Publishes the due time of every timed edge right after a successful transition, before the
+    /// hooks run: the edge of the state entered is due after its delay, the edge of the state left
+    /// is never due. The Change calls follow the hooks.
+    /// </summary>
+    private static void WriteTimerDueUpdates(StringBuilder sb, StateMachineModel m,
+        string indent, string fromExpr, string toExpr, string? partPrefix, string stateTypeFqn)
+    {
+        foreach (var t in m.Transitions)
+        {
+            if (t.AfterMs == 0) continue;
+            if (!string.Equals(t.Part, partPrefix, StringComparison.Ordinal)) continue;
+
+            var prefix = partPrefix is null ? string.Empty : $"{partPrefix}_";
+            var due = $"_due_{prefix}{t.From}_{t.On}";
+            sb.AppendLine($"{indent}if ({toExpr} == {stateTypeFqn}.{t.From})");
+            sb.AppendLine($"{indent}    System.Threading.Volatile.Write(ref {due}, System.Environment.TickCount64 + {t.AfterMs});");
+            sb.AppendLine($"{indent}else if ({fromExpr} == {stateTypeFqn}.{t.From})");
+            sb.AppendLine($"{indent}    System.Threading.Volatile.Write(ref {due}, {DueNever});");
         }
     }
 
@@ -707,7 +762,6 @@ internal static class StateMachineWriter
 
             var prefix = partPrefix is null ? string.Empty : $"{partPrefix}_";
             var field = $"_timer_{prefix}{t.From}_{t.On}";
-            var triggerFqn = m.TriggerTypeFqn;
 
             sb.AppendLine($"{indent}if ({stateExpr} == {stateTypeFqn}.{t.From})");
             sb.AppendLine($"{indent}{{");
@@ -715,7 +769,7 @@ internal static class StateMachineWriter
             sb.AppendLine($"{indent}    if (__t is null)");
             sb.AppendLine($"{indent}    {{");
             sb.AppendLine($"{indent}        var __new = new System.Threading.Timer(");
-            sb.AppendLine($"{indent}            static s => (({m.Declaration!.SelfType})s!).{tryFireMethod}({triggerFqn}.{t.On}),");
+            sb.AppendLine($"{indent}            static s => (({m.Declaration!.SelfType})s!).__OnTimer_{prefix}{t.From}_{t.On}(),");
             sb.AppendLine($"{indent}            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
             sb.AppendLine($"{indent}        __t = System.Threading.Interlocked.CompareExchange(ref {field}, __new, null) ?? __new;");
             sb.AppendLine($"{indent}        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();");
@@ -725,8 +779,10 @@ internal static class StateMachineWriter
         }
     }
 
+    // A transition that keeps the timed state, such as a heartbeat, only re-arms: one Timer.Change
+    // instead of a disarm followed by an arm.
     private static void WriteTimerDisarmBlocks(StringBuilder sb, StateMachineModel m,
-        string indent, string fromExpr, string? partPrefix, string stateTypeFqn)
+        string indent, string fromExpr, string toExpr, string? partPrefix, string stateTypeFqn)
     {
         foreach (var t in m.Transitions)
         {
@@ -735,7 +791,7 @@ internal static class StateMachineWriter
 
             var prefix = partPrefix is null ? string.Empty : $"{partPrefix}_";
             var field = $"_timer_{prefix}{t.From}_{t.On}";
-            sb.AppendLine($"{indent}if ({fromExpr} == {stateTypeFqn}.{t.From})");
+            sb.AppendLine($"{indent}if ({fromExpr} == {stateTypeFqn}.{t.From} && {toExpr} != {stateTypeFqn}.{t.From})");
             sb.AppendLine($"{indent}    {field}?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
         }
     }
@@ -763,11 +819,12 @@ internal static class StateMachineWriter
             var field = $"_timer_{t.From}_{t.On}";
             sb.AppendLine($"        if (current == {st}.{t.From})");
             sb.AppendLine($"        {{");
+            sb.AppendLine($"            System.Threading.Volatile.Write(ref _due_{t.From}_{t.On}, System.Environment.TickCount64 + {t.AfterMs});");
             sb.AppendLine($"            var __t = {field};");
             sb.AppendLine($"            if (__t is null)");
             sb.AppendLine($"            {{");
             sb.AppendLine($"                var __new = new System.Threading.Timer(");
-            sb.AppendLine($"                    static s => (({m.Declaration!.SelfType})s!).TryFire({m.TriggerTypeFqn}.{t.On}),");
+            sb.AppendLine($"                    static s => (({m.Declaration!.SelfType})s!).__OnTimer_{t.From}_{t.On}(),");
             sb.AppendLine($"                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
             sb.AppendLine($"                __t = System.Threading.Interlocked.CompareExchange(ref {field}, __new, null) ?? __new;");
             sb.AppendLine($"                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();");
@@ -778,6 +835,7 @@ internal static class StateMachineWriter
             // must not fire once the machine is set to another.
             sb.AppendLine($"        else");
             sb.AppendLine($"        {{");
+            sb.AppendLine($"            System.Threading.Volatile.Write(ref _due_{t.From}_{t.On}, {DueNever});");
             sb.AppendLine($"            {field}?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
             sb.AppendLine($"        }}");
         }

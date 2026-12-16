@@ -59,6 +59,7 @@ internal static class StateMachineGroupWriter
         WritePartTryFire(sb, selfType, p);
         WritePartHooks(sb, p);
         WritePartArmInitialStateTimers(sb, selfType, p);
+        WritePartTimerCallbacks(sb, p);
     }
 
     private static void WritePartFields(StringBuilder sb, StateMachinePartModel p)
@@ -69,6 +70,7 @@ internal static class StateMachineGroupWriter
         {
             if (t.AfterMs == 0) continue;
             sb.AppendLine($"    private System.Threading.Timer? _timer_{p.Name}_{t.From}_{t.On};");
+            sb.AppendLine($"    private long _due_{p.Name}_{t.From}_{t.On};");
         }
         sb.AppendLine();
     }
@@ -103,6 +105,7 @@ internal static class StateMachineGroupWriter
         sb.AppendLine($"            if (System.Threading.Interlocked.CompareExchange(");
         sb.AppendLine($"                    ref _state_{p.Name}, (long)next.Value, (long)current) == (long)current)");
         sb.AppendLine($"            {{");
+        WritePartTimerDueUpdates(sb, p);
         sb.AppendLine($"                OnExit{p.Name}(current, trigger);");
         sb.AppendLine($"                OnEnter{p.Name}(next.Value, current);");
         WritePartTimerDisarmInline(sb, p);
@@ -114,13 +117,43 @@ internal static class StateMachineGroupWriter
         sb.AppendLine();
     }
 
+    // See StateMachineWriter.WriteTimerDueUpdates: the due time is published before the hooks run.
+    private static void WritePartTimerDueUpdates(StringBuilder sb, StateMachinePartModel p)
+    {
+        var st = p.StateTypeFqn;
+        foreach (var t in p.Transitions)
+        {
+            if (t.AfterMs == 0) continue;
+            var due = $"_due_{p.Name}_{t.From}_{t.On}";
+            sb.AppendLine($"                if (next.Value == {st}.{t.From})");
+            sb.AppendLine($"                    System.Threading.Volatile.Write(ref {due}, System.Environment.TickCount64 + {t.AfterMs});");
+            sb.AppendLine($"                else if (current == {st}.{t.From})");
+            sb.AppendLine($"                    System.Threading.Volatile.Write(ref {due}, long.MaxValue);");
+        }
+    }
+
+    private static void WritePartTimerCallbacks(StringBuilder sb, StateMachinePartModel p)
+    {
+        foreach (var t in p.Transitions)
+        {
+            if (t.AfterMs == 0) continue;
+            sb.AppendLine($"    private void __OnTimer_{p.Name}_{t.From}_{t.On}()");
+            sb.AppendLine($"    {{");
+            sb.AppendLine($"        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.");
+            sb.AppendLine($"        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_{p.Name}_{t.From}_{t.On})) return;");
+            sb.AppendLine($"        TryFire{p.Name}({p.TriggerTypeFqn}.{t.On});");
+            sb.AppendLine($"    }}");
+            sb.AppendLine();
+        }
+    }
+
     private static void WritePartTimerDisarmInline(StringBuilder sb, StateMachinePartModel p)
     {
         var st = p.StateTypeFqn;
         foreach (var t in p.Transitions)
         {
             if (t.AfterMs == 0) continue;
-            sb.AppendLine($"                if (current == {st}.{t.From})");
+            sb.AppendLine($"                if (current == {st}.{t.From} && next.Value != {st}.{t.From})");
             sb.AppendLine($"                    _timer_{p.Name}_{t.From}_{t.On}?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
         }
     }
@@ -139,7 +172,7 @@ internal static class StateMachineGroupWriter
             sb.AppendLine($"                    if (__t is null)");
             sb.AppendLine($"                    {{");
             sb.AppendLine($"                        var __new = new System.Threading.Timer(");
-            sb.AppendLine($"                            static s => (({selfType})s!).TryFire{p.Name}({tr}.{t.On}),");
+            sb.AppendLine($"                            static s => (({selfType})s!).__OnTimer_{p.Name}_{t.From}_{t.On}(),");
             sb.AppendLine($"                            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
             sb.AppendLine($"                        __t = System.Threading.Interlocked.CompareExchange(ref {field}, __new, null) ?? __new;");
             sb.AppendLine($"                        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();");
@@ -213,11 +246,12 @@ internal static class StateMachineGroupWriter
             var field = $"_timer_{p.Name}_{t.From}_{t.On}";
             sb.AppendLine($"        if (current == {st}.{t.From})");
             sb.AppendLine($"        {{");
+            sb.AppendLine($"            System.Threading.Volatile.Write(ref _due_{p.Name}_{t.From}_{t.On}, System.Environment.TickCount64 + {t.AfterMs});");
             sb.AppendLine($"            var __t = {field};");
             sb.AppendLine($"            if (__t is null)");
             sb.AppendLine($"            {{");
             sb.AppendLine($"                var __new = new System.Threading.Timer(");
-            sb.AppendLine($"                    static s => (({selfType})s!).TryFire{p.Name}({tr}.{t.On}),");
+            sb.AppendLine($"                    static s => (({selfType})s!).__OnTimer_{p.Name}_{t.From}_{t.On}(),");
             sb.AppendLine($"                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);");
             sb.AppendLine($"                __t = System.Threading.Interlocked.CompareExchange(ref {field}, __new, null) ?? __new;");
             sb.AppendLine($"                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();");

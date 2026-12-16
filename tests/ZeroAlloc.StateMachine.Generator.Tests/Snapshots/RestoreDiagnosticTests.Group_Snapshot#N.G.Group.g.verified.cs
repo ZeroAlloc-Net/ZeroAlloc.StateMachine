@@ -61,6 +61,7 @@ partial class G : System.IDisposable
     // ── Part: Q ────────────────────────────────────────
     private long _state_Q = (long)global::N.U.X;
     private System.Threading.Timer? _timer_Q_X_Go;
+    private long _due_Q_X_Go;
 
     /// <summary>Current state of part "Q" (thread-safe read).</summary>
     public global::N.U QCurrent => (global::N.U)System.Threading.Volatile.Read(ref _state_Q);
@@ -82,9 +83,13 @@ partial class G : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state_Q, (long)next.Value, (long)current) == (long)current)
             {
+                if (next.Value == global::N.U.X)
+                    System.Threading.Volatile.Write(ref _due_Q_X_Go, System.Environment.TickCount64 + 50);
+                else if (current == global::N.U.X)
+                    System.Threading.Volatile.Write(ref _due_Q_X_Go, long.MaxValue);
                 OnExitQ(current, trigger);
                 OnEnterQ(next.Value, current);
-                if (current == global::N.U.X)
+                if (current == global::N.U.X && next.Value != global::N.U.X)
                     _timer_Q_X_Go?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 if (next.Value == global::N.U.X)
                 {
@@ -92,7 +97,7 @@ partial class G : System.IDisposable
                     if (__t is null)
                     {
                         var __new = new System.Threading.Timer(
-                            static s => ((G)s!).TryFireQ(global::N.T.Go),
+                            static s => ((G)s!).__OnTimer_Q_X_Go(),
                             this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                         __t = System.Threading.Interlocked.CompareExchange(ref _timer_Q_X_Go, __new, null) ?? __new;
                         if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -131,11 +136,12 @@ partial class G : System.IDisposable
         var current = QCurrent;
         if (current == global::N.U.X)
         {
+            System.Threading.Volatile.Write(ref _due_Q_X_Go, System.Environment.TickCount64 + 50);
             var __t = _timer_Q_X_Go;
             if (__t is null)
             {
                 var __new = new System.Threading.Timer(
-                    static s => ((G)s!).TryFireQ(global::N.T.Go),
+                    static s => ((G)s!).__OnTimer_Q_X_Go(),
                     this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
                 __t = System.Threading.Interlocked.CompareExchange(ref _timer_Q_X_Go, __new, null) ?? __new;
                 if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
@@ -143,6 +149,13 @@ partial class G : System.IDisposable
             __t.Change(50, System.Threading.Timeout.Infinite);
         }
     }
+    private void __OnTimer_Q_X_Go()
+    {
+        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
+        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Q_X_Go)) return;
+        TryFireQ(global::N.T.Go);
+    }
+
 
 
     /// <summary>Disposes all timers owned by this group.</summary>
