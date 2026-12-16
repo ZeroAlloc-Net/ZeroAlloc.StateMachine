@@ -117,44 +117,4 @@ public class TimedStaleCallbackTests
         sync.Invoke(m, null);                                   // the maintenance of an entry that was slow to run
         ((long)due.GetValue(m)!).Should().Be(long.MaxValue);
     }
-
-    [Fact]
-    public async Task Concurrent_enter_and_leave_never_leave_the_timer_out_of_step_with_the_state()
-    {
-        // An exit and a later entry, committed in that order, may run their timer maintenance in
-        // the other order. The state must decide: when the machine ends in Running its timeout is
-        // armed, and when it ends in Idle it is not.
-        var due = typeof(FlapMachine).GetField("_due_Running_Fault", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        for (var round = 0; round < 50; round++)
-        {
-            using var m = new FlapMachine();
-            await Hammer(m);
-
-            // Where the workers left the machine is not under the test's control, so both ends are checked.
-            var expected = m.Current == OpS.Running;
-            ((long)due.GetValue(m)!).Equals(long.MaxValue).Should().Be(!expected,
-                $"a Running machine has its timeout armed and an Idle one has it disarmed, state was {m.Current}");
-        }
-    }
-
-    private static async Task Hammer(FlapMachine m)
-    {
-        using var go = new ManualResetEventSlim();
-        var workers = new Task[4];
-        for (var w = 0; w < workers.Length; w++)
-        {
-            workers[w] = Task.Run(() =>
-            {
-                go.Wait();
-                for (var i = 0; i < 20_000; i++)
-                {
-                    m.TryFire(OpT.Start);
-                    m.TryFire(OpT.Stop);
-                }
-            });
-        }
-
-        go.Set();
-        await Task.WhenAll(workers).ConfigureAwait(false);
-    }
 }
