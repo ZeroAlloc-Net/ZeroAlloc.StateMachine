@@ -12,8 +12,9 @@ are a generated `switch`, 0 B per transition and NativeAOT-ready.
 
 ## Why ZeroAlloc.StateMachine
 
-- **0 B per transition, asserted in CI.** `TryFire` allocates nothing on valid, invalid, guarded and
-  concurrent transitions; `AllocationTests` fails CI if it does. Stateless allocates 24 B just
+- **0 B per transition, asserted in CI.** `TryFire` allocates nothing on valid, invalid, guarded,
+  concurrent, composite, struct, record and group transitions, and on timed ones after the first
+  entry into a timed state, which creates that edge's timer; `AllocationTests` fails CI if it does. Stateless allocates 24 B just
   to reject an invalid trigger.
 - **About 14× faster than Stateless.** Rejecting an invalid trigger takes a fourteenth of
   Stateless' time in the same run, and a three-step cycle with reset is about 205× faster.
@@ -81,7 +82,8 @@ BenchmarkDotNet, same run against [Stateless](https://github.com/dotnet-state-ma
 | Guard blocked | ZA below resolution | 768 B | 0 B |
 
 The cycle row includes each library's reset: a field write for ZeroAlloc, a fluent reconfiguration for
-Stateless. ZeroAlloc's guard time is below what BenchmarkDotNet can measure, so that row has no finite
+Stateless. These ratios predate a benchmark fix: the Stateless machine was rebuilt inside the measured
+methods, so they are stale until re-run. ZeroAlloc's guard time is below what BenchmarkDotNet can measure, so that row has no finite
 ratio. Full numbers and methodology: [docs/performance.md](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/blob/main/docs/performance.md).
 
 ## Learn more

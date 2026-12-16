@@ -1,40 +1,51 @@
 using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Configs;
 using Stateless;
 
 namespace ZeroAlloc.StateMachine.Benchmarks;
 
-// Stateless is the de-facto state-machine library for .NET — class-based, fluent
-// configuration, runtime trigger dispatch. ZA.StateMachine is source-generated
-// switch-based dispatch with zero-allocation TryFire.
+// Stateless is the de-facto state-machine library for .NET: class-based, fluent configuration,
+// runtime trigger dispatch. ZA.StateMachine is source-generated switch dispatch.
 //
-// Apples-to-apples scenarios:
-//   1. Fire a valid trigger (happy path)
-//   2. Fire an invalid trigger (rejected without state change)
-//   3. Fire with a guard that returns true (allowed)
-//   4. Fire with a guard that returns false (blocked)
+// Every category has the same three rows: a hand-written enum and switch machine as the baseline,
+// ZA.StateMachine, and Stateless. The categories are:
+//   FireValid, FireInvalid, GuardAllowed, GuardBlocked, Construct.
 //
-// State / Trigger types are the same OrderState / OrderTrigger / GuardedState /
-// GuardedTrigger as the existing self-benchmark, but Stateless's builder pattern
-// requires re-constructing the configuration per run (no static caching trick).
-// We do the configuration in GlobalSetup and reuse the configured machine.
+// Stateless has no in-place reset, so its machines keep their state in an external field that the
+// benchmark writes back to the initial state, the way ZA's generated Reset() writes its field. Every
+// Stateless machine is built once in GlobalSetup. Building one is measured on its own, in the
+// Construct category, so a Stateless row measures firing and not configuration.
 
 [MemoryDiagnoser]
 [HideColumns("Error", "StdDev", "Median", "RatioSD")]
+[GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
+[CategoriesColumn]
 public class StatelessComparisonBenchmark
 {
+    // Hand-written baselines
+    private HandWrittenOrderMachine _handOrder = null!;
+    private HandWrittenGuardedMachine _handGuarded = null!;
+
     // ZA machines, put back in their initial state by the generated Reset() where the test
     // cycles to a terminal state
     private OrderMachine _zaMachine = null!;
     private GuardedMachine _zaGuarded = null!;
 
-    // Stateless machines
+    // Stateless machines, built once. Their state lives in the external fields below.
     private StateMachine<OrderState, OrderTrigger> _statelessOrder = null!;
     private StateMachine<GuardedState, GuardedTrigger> _statelessGuarded = null!;
+    private OrderState _statelessOrderState = OrderState.Idle;
+    private GuardedState _statelessGuardedState = GuardedState.Idle;
     private bool _guardAllow;
+
+    // Sinks for the Construct rows, so the JIT cannot drop the objects they build.
+    private object? _sink;
 
     [GlobalSetup]
     public void Setup()
     {
+        _handOrder = new HandWrittenOrderMachine();
+        _handGuarded = new HandWrittenGuardedMachine();
         _zaMachine = new OrderMachine();
         _zaGuarded = new GuardedMachine();
 
@@ -44,7 +55,8 @@ public class StatelessComparisonBenchmark
 
     private StateMachine<OrderState, OrderTrigger> BuildStatelessOrder()
     {
-        var fsm = new StateMachine<OrderState, OrderTrigger>(OrderState.Idle);
+        var fsm = new StateMachine<OrderState, OrderTrigger>(
+            () => _statelessOrderState, s => _statelessOrderState = s);
         fsm.Configure(OrderState.Idle).Permit(OrderTrigger.Submit, OrderState.Pending);
         fsm.Configure(OrderState.Pending).Permit(OrderTrigger.Pay, OrderState.Processing);
         fsm.Configure(OrderState.Processing).Permit(OrderTrigger.Ship, OrderState.Shipped);
@@ -53,23 +65,23 @@ public class StatelessComparisonBenchmark
 
     private StateMachine<GuardedState, GuardedTrigger> BuildStatelessGuarded()
     {
-        var fsm = new StateMachine<GuardedState, GuardedTrigger>(GuardedState.Idle);
+        var fsm = new StateMachine<GuardedState, GuardedTrigger>(
+            () => _statelessGuardedState, s => _statelessGuardedState = s);
         fsm.Configure(GuardedState.Idle).PermitIf(GuardedTrigger.Start, GuardedState.Active, () => _guardAllow);
         return fsm;
     }
 
     // --- Fire valid (happy path) ---
 
-    [Benchmark(Baseline = true, Description = "Stateless: Fire valid (3-step cycle)")]
+    [Benchmark(Baseline = true, Description = "Hand-written: valid (3-step cycle)")]
     [BenchmarkCategory("FireValid")]
-    public OrderState Stateless_FireValid()
+    public bool HandWritten_FireValid()
     {
-        _statelessOrder.Fire(OrderTrigger.Submit);
-        _statelessOrder.Fire(OrderTrigger.Pay);
-        _statelessOrder.Fire(OrderTrigger.Ship);
-        // Reset for next iteration — Stateless has no in-place reset, rebuild
-        _statelessOrder = BuildStatelessOrder();
-        return _statelessOrder.State;
+        _handOrder.TryFire(OrderTrigger.Submit);
+        _handOrder.TryFire(OrderTrigger.Pay);
+        var ok = _handOrder.TryFire(OrderTrigger.Ship);
+        _handOrder.Reset();
+        return ok;
     }
 
     [Benchmark(Description = "ZA.StateMachine: TryFire valid (3-step cycle)")]
@@ -83,7 +95,30 @@ public class StatelessComparisonBenchmark
         return ok;
     }
 
+    [Benchmark(Description = "Stateless: Fire valid (3-step cycle)")]
+    [BenchmarkCategory("FireValid")]
+    public OrderState Stateless_FireValid()
+    {
+        _statelessOrder.Fire(OrderTrigger.Submit);
+        _statelessOrder.Fire(OrderTrigger.Pay);
+        _statelessOrder.Fire(OrderTrigger.Ship);
+        // The machine stays built; the reset is a write to its state field, as in ZA's Reset().
+        var state = _statelessOrderState;
+        _statelessOrderState = OrderState.Idle;
+        return state;
+    }
+
     // --- Fire invalid (rejected) ---
+
+    [Benchmark(Baseline = true, Description = "Hand-written: invalid")]
+    [BenchmarkCategory("FireInvalid")]
+    public bool HandWritten_FireInvalid()
+        => _handOrder.TryFire(OrderTrigger.Pay); // Pay invalid from Idle
+
+    [Benchmark(Description = "ZA.StateMachine: TryFire invalid")]
+    [BenchmarkCategory("FireInvalid")]
+    public bool Za_FireInvalid()
+        => _zaMachine.TryFire(OrderTrigger.Pay); // Pay invalid from Idle
 
     [Benchmark(Description = "Stateless: Fire invalid (no-op rejection)")]
     [BenchmarkCategory("FireInvalid")]
@@ -100,25 +135,16 @@ public class StatelessComparisonBenchmark
         return false;
     }
 
-    [Benchmark(Description = "ZA.StateMachine: TryFire invalid")]
-    [BenchmarkCategory("FireInvalid")]
-    public bool Za_FireInvalid()
-        => _zaMachine.TryFire(OrderTrigger.Pay); // Pay invalid from Idle
-
     // --- Guard allowed ---
 
-    [Benchmark(Description = "Stateless: Fire with guard (allowed)")]
+    [Benchmark(Baseline = true, Description = "Hand-written: guard allowed")]
     [BenchmarkCategory("GuardAllowed")]
-    public bool Stateless_GuardAllowed()
+    public bool HandWritten_GuardAllowed()
     {
-        _guardAllow = true;
-        if (_statelessGuarded.CanFire(GuardedTrigger.Start))
-        {
-            _statelessGuarded.Fire(GuardedTrigger.Start);
-            _statelessGuarded = BuildStatelessGuarded(); // reset
-            return true;
-        }
-        return false;
+        _handGuarded.SetAllow(true);
+        var ok = _handGuarded.TryFire(GuardedTrigger.Start);
+        _handGuarded.Reset();
+        return ok;
     }
 
     [Benchmark(Description = "ZA.StateMachine: TryFire with guard (allowed)")]
@@ -131,14 +157,28 @@ public class StatelessComparisonBenchmark
         return ok;
     }
 
+    [Benchmark(Description = "Stateless: Fire with guard (allowed)")]
+    [BenchmarkCategory("GuardAllowed")]
+    public bool Stateless_GuardAllowed()
+    {
+        _guardAllow = true;
+        if (_statelessGuarded.CanFire(GuardedTrigger.Start))
+        {
+            _statelessGuarded.Fire(GuardedTrigger.Start);
+            _statelessGuardedState = GuardedState.Idle; // reset: a field write
+            return true;
+        }
+        return false;
+    }
+
     // --- Guard blocked ---
 
-    [Benchmark(Description = "Stateless: Fire with guard (blocked)")]
+    [Benchmark(Baseline = true, Description = "Hand-written: guard blocked")]
     [BenchmarkCategory("GuardBlocked")]
-    public bool Stateless_GuardBlocked()
+    public bool HandWritten_GuardBlocked()
     {
-        _guardAllow = false;
-        return _statelessGuarded.CanFire(GuardedTrigger.Start); // false → stays Idle
+        _handGuarded.SetAllow(false);
+        return _handGuarded.TryFire(GuardedTrigger.Start);
     }
 
     [Benchmark(Description = "ZA.StateMachine: TryFire with guard (blocked)")]
@@ -148,4 +188,27 @@ public class StatelessComparisonBenchmark
         _zaGuarded.SetAllow(false);
         return _zaGuarded.TryFire(GuardedTrigger.Start); // stays Idle
     }
+
+    [Benchmark(Description = "Stateless: Fire with guard (blocked)")]
+    [BenchmarkCategory("GuardBlocked")]
+    public bool Stateless_GuardBlocked()
+    {
+        _guardAllow = false;
+        return _statelessGuarded.CanFire(GuardedTrigger.Start); // false → stays Idle
+    }
+
+    // --- Construct: building one machine ---
+    // This is where the old Stateless rows' 7,600 B came from: they rebuilt the machine on every call.
+
+    [Benchmark(Baseline = true, Description = "Hand-written: construct")]
+    [BenchmarkCategory("Construct")]
+    public object HandWritten_Construct() => _sink = new HandWrittenOrderMachine();
+
+    [Benchmark(Description = "ZA.StateMachine: construct")]
+    [BenchmarkCategory("Construct")]
+    public object Za_Construct() => _sink = new OrderMachine();
+
+    [Benchmark(Description = "Stateless: construct (new machine and three Permit calls)")]
+    [BenchmarkCategory("Construct")]
+    public object Stateless_Construct() => _sink = BuildStatelessOrder();
 }

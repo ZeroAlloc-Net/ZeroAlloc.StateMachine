@@ -6,11 +6,13 @@ sidebar_position: 7
 
 # Performance
 
-ZeroAlloc.StateMachine is designed so that `TryFire` allocates **zero bytes** on the managed heap on every call. All benchmarks are measured with [BenchmarkDotNet](https://benchmarkdotnet.org/) (v0.15.8, .NET 10.0.12, Release mode, i9-12900HK).
+ZeroAlloc.StateMachine is designed so that `TryFire` allocates **zero bytes** on the managed heap: on every call of a machine without timed edges, and on every call of a timed machine after the first entry into each timed state, which creates that edge's `System.Threading.Timer` (144 B on .NET 10 and 11). `AllocationTests` pins these figures with exact equality for plain, guarded, concurrent, composite with history, struct, record, group and timed machines, so a regression and an improvement both fail CI. All benchmarks are measured with [BenchmarkDotNet](https://benchmarkdotnet.org/) (v0.15.8, .NET 10.0.12, Release mode, i9-12900HK).
 
 ## Head-to-head vs Stateless
 
 <!-- BENCH:START -->
+> **Stale rows.** The Stateless ratios below (205x and 13.8x) were measured with `BuildStatelessOrder()` inside the measured methods, so they include Stateless rebuilding its machine. The benchmark now builds the Stateless machine once outside the measured body, reports construction as its own row, and compares against a hand-written `enum` and `switch` baseline. The rows are kept until they are re-run on the benchmark machine.
+
 _Last refreshed: 2026-10-21. Stateless 5.20.1, BenchmarkDotNet v0.15.8, .NET 10.0.13, Windows 11 on an otherwise idle i9-12900HK; out of process, three launches, pinned to two performance cores. Allocations are exact. Speed is shown as same-run ratios; absolute timings are not published._
 
 [Stateless](https://github.com/dotnet-state-machine/stateless) is the de-facto state-machine library in .NET — class-based, fluent configuration, runtime trigger dispatch. ZA's source-generated switch dispatch dominates every comparable scenario.
@@ -29,7 +31,7 @@ This is the apples-to-apples comparison for cyclic state machines — a per-requ
 
 ## Self-benchmark
 
-Measured in the same run as the comparison above. `Ratio` is each row's mean time relative to the valid transition.
+Measured in the same run as the comparison above. `Ratio` is each row's mean time relative to the valid transition. The benchmark has since gained a hand-written `enum` and `switch` baseline in every category, plus a timed heartbeat category; its `Ratio` column now reads against that baseline, and this table is stale until re-run.
 
 | Benchmark | Ratio | Allocated |
 |---|---:|---:|
