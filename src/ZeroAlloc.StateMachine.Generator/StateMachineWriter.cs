@@ -764,13 +764,32 @@ internal static class StateMachineWriter
             sb.AppendLine($"        }}");
             sb.AppendLine($"    }}");
             sb.AppendLine();
-            sb.AppendLine($"    private void __OnTimer_{name}()");
-            sb.AppendLine($"    {{");
-            sb.AppendLine($"        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.");
-            sb.AppendLine($"        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_{name})) return;");
-            sb.AppendLine($"        {tryFireMethod}({triggerFqn}.{t.On});");
-            sb.AppendLine($"    }}");
+            WriteTimerCallbackMethod(sb, t, name, gate, stateTypeFqn, triggerFqn, currentExpr, tryFireMethod);
         }
+    }
+
+    private static void WriteTimerCallbackMethod(StringBuilder sb, TransitionModel t, string name, string gate,
+        string stateTypeFqn, string triggerFqn, string currentExpr, string tryFireMethod)
+    {
+        sb.AppendLine();
+        sb.AppendLine($"    private void __OnTimer_{name}()");
+        sb.AppendLine($"    {{");
+        sb.AppendLine($"        // Timer.Change cannot cancel a queued callback, so this one may belong to an earlier arm. The due time");
+        sb.AppendLine($"        // of the current arm decides: a callback that is early re-arms the timer for the time left instead of");
+        sb.AppendLine($"        // being dropped, so a timeout is never lost, whatever the clocks do. A disarmed edge ignores it.");
+        sb.AppendLine($"        lock ({gate})");
+        sb.AppendLine($"        {{");
+        sb.AppendLine($"            var __due = System.Threading.Volatile.Read(ref _due_{name});");
+        sb.AppendLine($"            if (__due == {DueNever} || {currentExpr} != {stateTypeFqn}.{t.From}) return;");
+        sb.AppendLine($"            var __left = __due - System.Environment.TickCount64;");
+        sb.AppendLine($"            if (__left > 0)");
+        sb.AppendLine($"            {{");
+        sb.AppendLine($"                _timer_{name}?.Change(__left, System.Threading.Timeout.Infinite);");
+        sb.AppendLine($"                return;");
+        sb.AppendLine($"            }}");
+        sb.AppendLine($"        }}");
+        sb.AppendLine($"        {tryFireMethod}({triggerFqn}.{t.On});");
+        sb.AppendLine($"    }}");
     }
 
     private static bool HasAnyTimedEdge(StateMachineModel m) =>

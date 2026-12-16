@@ -175,10 +175,23 @@ partial class OrderMachine<TOrder> : System.IDisposable
         }
     }
 
+
     private void __OnTimer_Pending_Expire()
     {
-        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
-        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Pending_Expire)) return;
+        // Timer.Change cannot cancel a queued callback, so this one may belong to an earlier arm. The due time
+        // of the current arm decides: a callback that is early re-arms the timer for the time left instead of
+        // being dropped, so a timeout is never lost, whatever the clocks do. A disarmed edge ignores it.
+        lock (_timerGate)
+        {
+            var __due = System.Threading.Volatile.Read(ref _due_Pending_Expire);
+            if (__due == long.MaxValue || Current != global::MyApp.State.Pending) return;
+            var __left = __due - System.Environment.TickCount64;
+            if (__left > 0)
+            {
+                _timer_Pending_Expire?.Change(__left, System.Threading.Timeout.Infinite);
+                return;
+            }
+        }
         TryFire(global::MyApp.Trigger.Expire);
     }
 

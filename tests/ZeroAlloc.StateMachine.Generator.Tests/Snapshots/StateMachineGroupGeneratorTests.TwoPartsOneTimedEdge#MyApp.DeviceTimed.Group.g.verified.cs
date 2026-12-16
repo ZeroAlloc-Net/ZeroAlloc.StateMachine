@@ -101,10 +101,23 @@ partial class DeviceTimed : System.IDisposable
         }
     }
 
+
     private void __OnTimer_Operational_Running_Fault()
     {
-        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
-        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Operational_Running_Fault)) return;
+        // Timer.Change cannot cancel a queued callback, so this one may belong to an earlier arm. The due time
+        // of the current arm decides: a callback that is early re-arms the timer for the time left instead of
+        // being dropped, so a timeout is never lost, whatever the clocks do. A disarmed edge ignores it.
+        lock (_timerGate_Operational)
+        {
+            var __due = System.Threading.Volatile.Read(ref _due_Operational_Running_Fault);
+            if (__due == long.MaxValue || OperationalCurrent != global::MyApp.OpState.Running) return;
+            var __left = __due - System.Environment.TickCount64;
+            if (__left > 0)
+            {
+                _timer_Operational_Running_Fault?.Change(__left, System.Threading.Timeout.Infinite);
+                return;
+            }
+        }
         TryFireOperational(global::MyApp.OpTrigger.Fault);
     }
 

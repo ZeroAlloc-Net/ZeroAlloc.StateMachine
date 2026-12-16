@@ -117,4 +117,19 @@ public class TimedStaleCallbackTests
         sync.Invoke(m, null);                                   // the maintenance of an entry that was slow to run
         ((long)due.GetValue(m)!).Should().Be(long.MaxValue);
     }
+
+    [Fact]
+    public async Task A_callback_that_arrives_before_the_due_time_re_arms_instead_of_losing_the_timeout()
+    {
+        // If the clock the callback reads is ahead of the timer's, a genuine callback can arrive a
+        // little early. Moving the due time 150 ms later makes the real 500 ms timer early.
+        using var w = new Watchdog();   // 500 ms
+        w.TryFire(WdTrigger.Start).Should().BeTrue();
+        var due = typeof(Watchdog).GetField("_due_Working_Timeout", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        due.SetValue(w, (long)due.GetValue(w)! + 150);
+
+        await Task.Delay(1500);
+
+        w.Current.Should().Be(WdState.Dead);
+    }
 }

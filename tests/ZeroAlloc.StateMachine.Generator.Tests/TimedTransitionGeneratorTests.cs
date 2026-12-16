@@ -77,12 +77,13 @@ public class TimedTransitionGeneratorTests
     }
 
     [Fact]
-    public void The_timer_callback_ignores_a_call_queued_before_the_last_arm()
+    public void The_timer_callback_re_arms_when_early_and_ignores_a_disarmed_edge()
     {
         var generated = TestHelper.GetGeneratedSource<StateMachineGenerator>(WatchdogSource);
 
         generated.Should().Contain("static s => ((Watchdog)s!).__OnTimer_Working_Timeout(),");
-        generated.Should().Contain("if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_Working_Timeout)) return;");
+        generated.Should().Contain("if (__due == long.MaxValue || Current != global::MyApp.WdState.Working) return;");
+        generated.Should().Contain("_timer_Working_Timeout?.Change(__left, System.Threading.Timeout.Infinite);");
         // The timer is maintained right after the CAS succeeded, before the hooks run.
         generated.IndexOf("SyncTimer_Working_Timeout();", StringComparison.Ordinal)
             .Should().BePositive()

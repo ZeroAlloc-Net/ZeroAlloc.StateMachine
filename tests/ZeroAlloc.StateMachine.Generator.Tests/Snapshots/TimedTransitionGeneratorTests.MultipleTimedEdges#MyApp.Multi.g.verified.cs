@@ -180,10 +180,23 @@ partial class Multi : System.IDisposable
         }
     }
 
+
     private void __OnTimer_A_ToB()
     {
-        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
-        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_A_ToB)) return;
+        // Timer.Change cannot cancel a queued callback, so this one may belong to an earlier arm. The due time
+        // of the current arm decides: a callback that is early re-arms the timer for the time left instead of
+        // being dropped, so a timeout is never lost, whatever the clocks do. A disarmed edge ignores it.
+        lock (_timerGate)
+        {
+            var __due = System.Threading.Volatile.Read(ref _due_A_ToB);
+            if (__due == long.MaxValue || Current != global::MyApp.MS.A) return;
+            var __left = __due - System.Environment.TickCount64;
+            if (__left > 0)
+            {
+                _timer_A_ToB?.Change(__left, System.Threading.Timeout.Infinite);
+                return;
+            }
+        }
         TryFire(global::MyApp.MT.ToB);
     }
 
@@ -213,10 +226,23 @@ partial class Multi : System.IDisposable
         }
     }
 
+
     private void __OnTimer_B_ToC()
     {
-        // A callback queued before the last arm or disarm is stale: Timer.Change cannot cancel it.
-        if (System.Environment.TickCount64 < System.Threading.Volatile.Read(ref _due_B_ToC)) return;
+        // Timer.Change cannot cancel a queued callback, so this one may belong to an earlier arm. The due time
+        // of the current arm decides: a callback that is early re-arms the timer for the time left instead of
+        // being dropped, so a timeout is never lost, whatever the clocks do. A disarmed edge ignores it.
+        lock (_timerGate)
+        {
+            var __due = System.Threading.Volatile.Read(ref _due_B_ToC);
+            if (__due == long.MaxValue || Current != global::MyApp.MS.B) return;
+            var __left = __due - System.Environment.TickCount64;
+            if (__left > 0)
+            {
+                _timer_B_ToC?.Change(__left, System.Threading.Timeout.Infinite);
+                return;
+            }
+        }
         TryFire(global::MyApp.MT.ToC);
     }
 
