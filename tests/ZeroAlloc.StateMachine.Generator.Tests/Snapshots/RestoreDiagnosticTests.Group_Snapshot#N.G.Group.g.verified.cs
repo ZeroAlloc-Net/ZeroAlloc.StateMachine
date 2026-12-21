@@ -61,6 +61,8 @@ partial class G : System.IDisposable
     // ── Part: Q ────────────────────────────────────────
     private long _state_Q = (long)global::N.U.X;
     private System.Threading.Timer? _timer_Q_X_Go;
+    private long _due_Q_X_Go;
+    private readonly object _timerGate_Q = new();
 
     /// <summary>Current state of part "Q" (thread-safe read).</summary>
     public global::N.U QCurrent => (global::N.U)System.Threading.Volatile.Read(ref _state_Q);
@@ -82,23 +84,10 @@ partial class G : System.IDisposable
             if (System.Threading.Interlocked.CompareExchange(
                     ref _state_Q, (long)next.Value, (long)current) == (long)current)
             {
+                if (current == global::N.U.X || next.Value == global::N.U.X)
+                    SyncTimer_Q_X_Go();
                 OnExitQ(current, trigger);
                 OnEnterQ(next.Value, current);
-                if (current == global::N.U.X)
-                    _timer_Q_X_Go?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                if (next.Value == global::N.U.X)
-                {
-                    var __t = _timer_Q_X_Go;
-                    if (__t is null)
-                    {
-                        var __new = new System.Threading.Timer(
-                            static s => ((G)s!).TryFireQ(global::N.T.Go),
-                            this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                        __t = System.Threading.Interlocked.CompareExchange(ref _timer_Q_X_Go, __new, null) ?? __new;
-                        if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
-                    }
-                    __t.Change(50, System.Threading.Timeout.Infinite);
-                }
                 return true;
             }
         }
@@ -128,20 +117,53 @@ partial class G : System.IDisposable
 
     private void ArmInitialStateTimers_Q()
     {
-        var current = QCurrent;
-        if (current == global::N.U.X)
+        SyncTimer_Q_X_Go();
+    }
+
+    /// <summary>Arms the timer of X/Go when the machine is in X, and disarms it when it is not.</summary>
+    private void SyncTimer_Q_X_Go()
+    {
+        lock (_timerGate_Q)
         {
-            var __t = _timer_Q_X_Go;
-            if (__t is null)
+            if (QCurrent == global::N.U.X)
             {
-                var __new = new System.Threading.Timer(
-                    static s => ((G)s!).TryFireQ(global::N.T.Go),
-                    this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-                __t = System.Threading.Interlocked.CompareExchange(ref _timer_Q_X_Go, __new, null) ?? __new;
-                if (!System.Object.ReferenceEquals(__t, __new)) __new.Dispose();
+                System.Threading.Volatile.Write(ref _due_Q_X_Go, System.Environment.TickCount64 + 50);
+                var __t = _timer_Q_X_Go;
+                if (__t is null)
+                {
+                    __t = new System.Threading.Timer(
+                        static s => ((G)s!).__OnTimer_Q_X_Go(),
+                        this, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                    _timer_Q_X_Go = __t;
+                }
+                __t.Change(50, System.Threading.Timeout.Infinite);
             }
-            __t.Change(50, System.Threading.Timeout.Infinite);
+            else
+            {
+                System.Threading.Volatile.Write(ref _due_Q_X_Go, long.MaxValue);
+                _timer_Q_X_Go?.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            }
         }
+    }
+
+
+    private void __OnTimer_Q_X_Go()
+    {
+        // Timer.Change cannot cancel a queued callback, so this one may belong to an earlier arm. The due time
+        // of the current arm decides: a callback that is early re-arms the timer for the time left instead of
+        // being dropped, so a timeout is never lost, whatever the clocks do. A disarmed edge ignores it.
+        lock (_timerGate_Q)
+        {
+            var __due = System.Threading.Volatile.Read(ref _due_Q_X_Go);
+            if (__due == long.MaxValue || QCurrent != global::N.U.X) return;
+            var __left = __due - System.Environment.TickCount64;
+            if (__left > 0)
+            {
+                _timer_Q_X_Go?.Change(__left, System.Threading.Timeout.Infinite);
+                return;
+            }
+        }
+        TryFireQ(global::N.T.Go);
     }
 
 
