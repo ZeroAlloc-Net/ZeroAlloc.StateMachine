@@ -78,19 +78,31 @@ For every transition with `AfterMs > 0`, the generator emits:
 
 1. **A lazy timer field** — one `System.Threading.Timer?` per `(Part, From, On)`
    tuple. Allocated on first arm, reused via `Timer.Change(...)` thereafter.
-2. **Arm-on-enter** — when the dispatcher writes the source state, it either
-   constructs the timer (first time) or re-arms the existing one to
-   `AfterMs` milliseconds. Initial-state timers are armed by the generated
-   constructor (via a `private void HookConstructor()` hook) and re-armed by
-   `Reset()` / `ResetTo(state)`.
-3. **Disarm-on-exit** — when a transition leaves the source state, it calls
-   `Timer.Change(Timeout.Infinite, Timeout.Infinite)` on the corresponding
-   field. The timer object is reused, not disposed.
-4. **Race-safe callback** — the timer callback calls the same public
+2. **Timer maintenance** — a transition that enters or leaves the source
+   state calls a generated `SyncTimer` method right after its CAS succeeded,
+   before the hooks run, so a hook that throws cannot leave the timer
+   unmaintained. `SyncTimer` reads the current state under a lock and either
+   constructs the timer (first time) and arms it to `AfterMs` milliseconds,
+   or disarms it with `Timer.Change(Timeout.Infinite, Timeout.Infinite)`. The
+   timer object is reused, not disposed. Because it acts on the state it reads
+   and not on the transition that called it, two transitions that commit in one
+   order cannot leave the timer in the other's state. A transition that keeps
+   the timed state, such as a heartbeat, costs one `Timer.Change`. Initial-state
+   timers are armed by the generated constructor (via a
+   `private void HookConstructor()` hook) and re-armed by `Reset()` /
+   `ResetTo(state)`.
+3. **Race-safe callback** — the timer callback calls the same public
    `TryFire` that user code calls, so the CAS loop handles any
    user-vs-timer interleaving. If state has already moved by callback time,
    the `(Current, trigger)` switch falls through and the callback is a no-op.
-5. **`IDisposable`** — any class with at least one timed edge implements
+   `Timer.Change` does not cancel a callback that is already queued to the
+   thread pool, so a timeout queued just before a heartbeat could otherwise
+   run after the heartbeat and end the machine early. Each timed edge
+   therefore keeps the time its current arm is due. A callback that arrives
+   before that time re-arms the timer for the time left, so a timeout is never
+   lost; a callback of a disarmed edge is ignored. The check costs one
+   `Environment.TickCount64` read and allocates nothing.
+4. **`IDisposable`** — any class with at least one timed edge implements
    `IDisposable`. `Dispose()` disposes every timer field and calls
    `GC.SuppressFinalize(this)`.
 

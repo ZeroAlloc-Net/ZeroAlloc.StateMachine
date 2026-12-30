@@ -12,11 +12,12 @@ are a generated `switch`, 0 B per transition and NativeAOT-ready.
 
 ## Why ZeroAlloc.StateMachine
 
-- **0 B per transition, asserted in CI.** `TryFire` allocates nothing on valid, invalid, guarded and
-  concurrent transitions; `AllocationTests` fails CI if it does. Stateless allocates 24 B just
+- **0 B per transition, asserted in CI.** `TryFire` allocates nothing on valid, invalid, guarded,
+  concurrent, composite, struct, record and group transitions, and on timed ones after the first
+  entry into a timed state, which creates that edge's timer; `AllocationTests` fails CI if it does. Stateless allocates 24 B just
   to reject an invalid trigger.
-- **About 14× faster than Stateless.** Rejecting an invalid trigger takes a fourteenth of
-  Stateless' time in the same run, and a three-step cycle with reset is about 205× faster.
+- **About 10× faster than Stateless.** Rejecting an invalid trigger takes a tenth of
+  Stateless' time in the same run, and a three-step cycle with reset is about 117× faster.
 - **Works under NativeAOT and trimming.** No reflection; every PR publishes an AOT sample with
   `PublishAot=true`.
 - **Compile-time diagnostics instead of runtime surprises.** An unreachable state, a state with no way
@@ -72,17 +73,18 @@ Every attribute and property is in the [attribute reference](https://github.com/
 ## Performance
 
 BenchmarkDotNet, same run against [Stateless](https://github.com/dotnet-state-machine/stateless)
-5.20.1. Allocations are exact.
+5.20.1, on an i9-12900HK laptop with Windows 11 and .NET 10.0.16, three launches. The Stateless machine
+is built once, outside the measured body. Allocations are exact.
 
 | Operation | Speed-up vs Stateless | Stateless alloc | ZA alloc |
 |---|---:|---:|---:|
-| Fire valid, 3-step cycle with reset | ~205× | 7,600 B | 0 B |
-| Fire invalid | ~14× | 24 B | 0 B |
+| Fire valid, 3-step cycle with reset | ~117× | 3,624 B | 0 B |
+| Fire invalid | ~10× | 24 B | 0 B |
 | Guard blocked | ZA below resolution | 768 B | 0 B |
 
-The cycle row includes each library's reset: a field write for ZeroAlloc, a fluent reconfiguration for
-Stateless. ZeroAlloc's guard time is below what BenchmarkDotNet can measure, so that row has no finite
-ratio. Full numbers and methodology: [docs/performance.md](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/blob/main/docs/performance.md).
+The cycle row includes the generated `Reset()`, a field write. ZeroAlloc's guard time is below what
+BenchmarkDotNet can measure, so that row has no finite ratio. Full numbers and methodology:
+[docs/performance.md](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/blob/main/docs/performance.md).
 
 ## Learn more
 
