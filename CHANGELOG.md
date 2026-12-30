@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/compare/v2.0.1...v2.0.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* ignore stale timer callbacks, re-arm timed states once, pin exact gates ([#260](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/issues/260)) ([a28b29d](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/commit/a28b29d2899b455e291121f11dc25f733d0829f5))
+
 ## [2.0.1](https://github.com/ZeroAlloc-Net/ZeroAlloc.StateMachine/compare/v2.0.0...v2.0.1) (2026-11-22)
 
 
